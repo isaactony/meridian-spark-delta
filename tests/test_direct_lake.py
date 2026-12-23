@@ -1,0 +1,49 @@
+"""Checks the model definition and the timing loop without needing Fabric."""
+import base64
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "notebooks"))
+import direct_lake as dl  # noqa: E402
+
+
+def test_definition_points_at_the_right_table():
+    parts = {p["path"]: json.loads(base64.b64decode(p["payload"])) for p in dl.model_definition("sales_vorder", "WS", "LH")["parts"]}
+    table = parts["model.bim"]["model"]["tables"][0]
+    assert table["partitions"][0]["source"]["entityName"] == "sales_vorder"
+    assert table["partitions"][0]["mode"] == "directLake"
+    assert "WS/LH" in parts["model.bim"]["model"]["expressions"][0]["expression"]
+
+
+class FakeFabric:
+    def __init__(self, wrong=None):
+        self.log, self.wrong = [], wrong
+
+    def refresh_dataset(self, model, workspace, refresh_type):
+        self.log.append((model, refresh_type))
+
+    def get_refresh_execution_details(self, *_, **__):
+        return SimpleNamespace(status="Completed")
+
+    def evaluate_dax(self, model, dax, workspace):
+        self.log.append((model, "ask"))
+        return pd.DataFrame({"k": [1, 2], "net": [1.0, 3.0 if model == self.wrong else 2.0]})
+
+
+def test_each_cold_question_follows_an_emptied_model():
+    fake = FakeFabric()
+    runs = dl.bench_models(fake, ["a", "b"], "WS", rounds=2)
+    assert len(runs) == 2 * len(dl.DAX) * 2 * 2
+    for i in range(0, len(fake.log), 5):
+        assert [step for _, step in fake.log[i:i + 5]] == ["clearValues", "full", "ask", "ask", "ask"]
+    assert len(dl.model_summary(runs)) == len(dl.DAX) * 2 * 2
+
+
+def test_a_wrong_model_is_caught():
+    with pytest.raises(AssertionError):
+        dl.bench_models(FakeFabric(wrong="b"), ["a", "b"], "WS", rounds=1)

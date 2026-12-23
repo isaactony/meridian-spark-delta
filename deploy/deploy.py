@@ -16,9 +16,9 @@ REPO = "isaactony/meridian-spark-delta"
 WORKSPACE, LAKEHOUSE, NOTEBOOK = "Meridian Spark Delta", "lh_layout", "nb_layout_lab"
 
 
-def notebook(code, steps, workspace, lakehouse):
-    """The library goes in the first cell, and every '# %%' block of the steps file becomes one more."""
-    cells = [code] + [c.strip("\n") for c in steps.split("# %%\n")[1:]]
+def notebook(libraries, steps, workspace, lakehouse):
+    """Each library gets a cell, and every '# %%' block of the steps file becomes one more."""
+    cells = libraries + [c.strip("\n") for c in steps.split("# %%\n")[1:]]
     return {"nbformat": 4, "nbformat_minor": 5,
             "cells": [{"cell_type": "code", "metadata": {}, "outputs": [], "execution_count": None,
                        "source": c.splitlines(keepends=True)} for c in cells],
@@ -61,7 +61,8 @@ def deploy(ref="main"):
         check(client.post(f"{base}/lakehouses", json={"displayName": LAKEHOUSE}), "lakehouse")
     lh = wait_for(f"{base}/lakehouses", LAKEHOUSE)
 
-    content = json.dumps(notebook(raw("notebooks/layout_lab.py", ref), raw("notebooks/steps.py", ref), ws, lh))
+    libraries = [raw(f"notebooks/{f}.py", ref) for f in ("layout_lab", "direct_lake")]
+    content = json.dumps(notebook(libraries, raw("notebooks/steps.py", ref), ws, lh))
     body = {"definition": {"format": "ipynb", "parts": [{
         "path": "notebook-content.ipynb", "payloadType": "InlineBase64",
         "payload": base64.b64encode(content.encode()).decode()}]}}

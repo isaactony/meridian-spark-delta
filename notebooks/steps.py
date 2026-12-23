@@ -16,3 +16,33 @@ spark.createDataFrame(runs).write.mode("overwrite").saveAsTable(f"bench_runs_{RO
 results = spark.createDataFrame(summary(runs)).select(
     "query", "table", "median_s", "fastest_s", "slowest_s", "files_read", "mb_read")
 print(results.toPandas().to_string(index=False))
+# %%
+import sempy.fabric as fabric
+client, WS, LH = fabric.FabricRestClient(), fabric.get_workspace_id(), fabric.get_lakehouse_id()
+MODELS = {"dl_small_files": SOURCE, "dl_compacted": "sales_compacted", "dl_vorder": "sales_vorder"}
+for model, table in MODELS.items():
+    print(model, ensure_model(client, model, model_definition(table, WS, LH), WS))
+# %%
+model_runs = bench_models(fabric, list(MODELS), WS)
+spark.createDataFrame(model_runs).write.mode("overwrite").saveAsTable("bench_models")
+print(spark.createDataFrame(model_summary(model_runs)).select(
+    "question", "model", "state", "median_s", "fastest_s", "slowest_s").toPandas().to_string(index=False))
+# %%
+def on_disk(table):
+    """Every Parquet file in the table's folder, including the ones Delta no longer uses."""
+    folder = spark.sql(f"DESCRIBE DETAIL {table}").first()["location"]
+    files = [f for f in notebookutils.fs.ls(folder) if f.name.endswith(".parquet")]
+    return f"{len(files):>6} files {sum(f.size for f in files) / 1024 ** 2:>9.1f} MB"
+
+spark.sql("DROP TABLE IF EXISTS vacuum_demo")
+spark.table(SOURCE).where("order_date < '2023-07-01'").repartition(500).write.format("delta").saveAsTable("vacuum_demo")
+print("loaded           ", on_disk("vacuum_demo"))
+spark.sql("OPTIMIZE vacuum_demo").collect()
+print("after OPTIMIZE   ", on_disk("vacuum_demo"))
+spark.sql("VACUUM vacuum_demo").collect()
+print("after VACUUM     ", on_disk("vacuum_demo"))
+# Only safe here because nothing else reads this table. It ends time travel and can break running readers.
+spark.conf.set("spark.databricks.delta.retentionDurationCheck.enabled", "false")
+spark.sql("VACUUM vacuum_demo RETAIN 0 HOURS").collect()
+spark.conf.unset("spark.databricks.delta.retentionDurationCheck.enabled")
+print("VACUUM, 0 hours  ", on_disk("vacuum_demo"))
