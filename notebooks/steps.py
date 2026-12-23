@@ -21,8 +21,13 @@ print(results.toPandas().to_string(index=False))
 # %%
 import sempy.fabric as fabric
 client, WS, LH = fabric.FabricRestClient(), fabric.get_workspace_id(), fabric.get_lakehouse_id()
+# Direct Lake can't read the shallow clones used above. They refer to their files by full path, and
+# a refresh fails with "Absolute file path is not supported". So the models get tables of their own.
 for table, optimize in {"report_compacted": "OPTIMIZE {t}", "report_vorder": "OPTIMIZE {t} VORDER"}.items():
-    print(table, own_copy(spark, notebookutils.fs, SOURCE, table, optimize), "s")
+    if not ready(spark, table, ROWS):
+        load_in_small_files(spark, ROWS, table=table)
+    spark.sql(optimize.format(t=table)).collect()
+print(spark.createDataFrame(describe(spark, ["report_compacted", "report_vorder"])).toPandas().to_string(index=False))
 MODELS = {"dl_small_files": SOURCE, "dl_compacted": "report_compacted", "dl_vorder": "report_vorder"}
 for model, table in MODELS.items():
     print(model, ensure_model(client, model, model_definition(table, WS, LH), WS))

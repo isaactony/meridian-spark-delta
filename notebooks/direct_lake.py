@@ -36,23 +36,6 @@ def model_definition(table, workspace, lakehouse, schema=None):
         for p, v in parts.items()]}
 
 
-def own_copy(spark, fs, source, table, optimize):
-    """Copies a table file by file and optimizes the copy. Returns the seconds the OPTIMIZE took.
-
-    Direct Lake can't read the shallow clones that the Spark comparison uses. A clone refers to its
-    files by full path, and the refresh fails with "Absolute file path is not supported".
-    """
-    origin = spark.sql(f"DESCRIBE DETAIL {source}").first()["location"].rstrip("/")
-    target = f"{origin.rsplit('/', 1)[0]}/{table}"
-    if not fs.exists(target):      # a rerun keeps the copy, which takes minutes to make
-        fs.cp(origin, target, True)
-    if spark.read.format("delta").load(target).count() != spark.table(source).count():
-        raise RuntimeError(f"{table} is not a complete copy. Drop it and run this again.")
-    started = time.time()
-    spark.sql(optimize.format(t=f"delta.`{target}`")).collect()
-    return round(time.time() - started, 1)
-
-
 def ensure_model(client, name, definition, workspace):
     """Creates the model, or points the one with this name at the new definition."""
     url = f"/v1/workspaces/{workspace}/semanticModels"
