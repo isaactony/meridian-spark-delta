@@ -1,7 +1,7 @@
 """Builds one Meridian sales table in several file layouts and times the same questions on each.
 
 Every layout holds exactly the same rows. Only the files underneath are different, so any
-difference in time comes from the layout. Works on Fabric Runtime 1.3 and on open-source Delta 3.2.
+difference in time comes from the layout. Runs on Fabric Runtime 2.0. The tests use open-source Delta 3.2.
 """
 import statistics
 import time
@@ -12,12 +12,12 @@ FIRST_DAY, DAYS = "2023-01-01", 1096          # 2023 to 2025, and 2024 is a leap
 STORES, PRODUCTS, CUSTOMERS = 16, 336, 200_000
 SOURCE = "sales_small_files"
 
-# name of the table -> (settings for the OPTIMIZE, the OPTIMIZE itself)
+# name of the table -> (table properties to set first, the OPTIMIZE to run)
 LAYOUTS = {
     "sales_compacted": ({}, "OPTIMIZE {t}"),
     "sales_zorder": ({}, "OPTIMIZE {t} ZORDER BY (customer_id)"),
-    "sales_zorder_32mb": ({"spark.databricks.delta.optimize.maxFileSize": str(32 * 1024 * 1024)},
-                          "OPTIMIZE {t} ZORDER BY (customer_id)"),
+    # Fabric chooses 128 MB or more for each file by itself. This property is how to ask for less.
+    "sales_zorder_32mb": ({"delta.targetFileSize": "32m"}, "OPTIMIZE {t} ZORDER BY (customer_id)"),
     "sales_vorder": ({}, "OPTIMIZE {t} VORDER"),   # Fabric only
 }
 
@@ -71,19 +71,14 @@ def load_in_small_files(spark, rows, loads=36, files_per_load=60, table=SOURCE):
 
 def build(spark, name):
     """Starts from the small files and applies one OPTIMIZE. Returns how long that took."""
-    settings, statement = LAYOUTS[name]
+    properties, statement = LAYOUTS[name]
     spark.sql(f"DROP TABLE IF EXISTS {name}")
     spark.sql(f"CREATE TABLE {name} SHALLOW CLONE {SOURCE}")
-    before = {k: spark.conf.get(k, None) for k in settings}
-    for k, v in settings.items():
-        spark.conf.set(k, v)
-    try:
-        started = time.time()
-        spark.sql(statement.format(t=name)).collect()
-        return round(time.time() - started, 1)
-    finally:
-        for k, v in before.items():
-            spark.conf.unset(k) if v is None else spark.conf.set(k, v)
+    for k, v in properties.items():
+        spark.sql(f"ALTER TABLE {name} SET TBLPROPERTIES ('{k}' = '{v}')")
+    started = time.time()
+    spark.sql(statement.format(t=name)).collect()
+    return round(time.time() - started, 1)
 
 
 def describe(spark, tables):
