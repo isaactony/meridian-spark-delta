@@ -18,6 +18,7 @@ LAYOUTS = {
     "sales_zorder": ({}, "OPTIMIZE {t} ZORDER BY (customer_id)"),
     # Fabric chooses 128 MB or more for each file by itself. This property is how to ask for less.
     "sales_zorder_32mb": ({"delta.targetFileSize": "32m"}, "OPTIMIZE {t} ZORDER BY (customer_id)"),
+    "sales_zorder_both": ({"delta.targetFileSize": "32m"}, "OPTIMIZE {t} ZORDER BY (order_date, customer_id)"),
     "sales_vorder": ({}, "OPTIMIZE {t} VORDER"),   # Fabric only
 }
 
@@ -67,6 +68,11 @@ def load_in_small_files(spark, rows, loads=36, files_per_load=60, table=SOURCE):
         part = sales(spark, rows, rows * k // loads, rows * (k + 1) // loads)
         part.repartition(files_per_load).write.format("delta").mode("append").saveAsTable(table)
     return round(time.time() - started, 1)
+
+
+def ready(spark, table, rows):
+    """True if an earlier run already made this table, so a rerun can go straight to the timing."""
+    return spark.catalog.tableExists(table) and spark.table(table).count() == rows
 
 
 def build(spark, name):
