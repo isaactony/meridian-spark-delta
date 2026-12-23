@@ -21,7 +21,9 @@ print(results.toPandas().to_string(index=False))
 # %%
 import sempy.fabric as fabric
 client, WS, LH = fabric.FabricRestClient(), fabric.get_workspace_id(), fabric.get_lakehouse_id()
-MODELS = {"dl_small_files": SOURCE, "dl_compacted": "sales_compacted", "dl_vorder": "sales_vorder"}
+for table, optimize in {"report_compacted": "OPTIMIZE {t}", "report_vorder": "OPTIMIZE {t} VORDER"}.items():
+    print(table, own_copy(spark, notebookutils.fs, SOURCE, table, optimize), "s")
+MODELS = {"dl_small_files": SOURCE, "dl_compacted": "report_compacted", "dl_vorder": "report_vorder"}
 for model, table in MODELS.items():
     print(model, ensure_model(client, model, model_definition(table, WS, LH), WS))
 # %%

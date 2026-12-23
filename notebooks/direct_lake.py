@@ -36,19 +36,39 @@ def model_definition(table, workspace, lakehouse, schema=None):
         for p, v in parts.items()]}
 
 
+def own_copy(spark, fs, source, table, optimize):
+    """Copies a table file by file and optimizes the copy. Returns the seconds the OPTIMIZE took.
+
+    Direct Lake can't read the shallow clones that the Spark comparison uses. A clone refers to its
+    files by full path, and the refresh fails with "Absolute file path is not supported".
+    """
+    origin = spark.sql(f"DESCRIBE DETAIL {source}").first()["location"].rstrip("/")
+    target = f"{origin.rsplit('/', 1)[0]}/{table}"
+    if fs.exists(target):
+        fs.rm(target, True)
+    fs.cp(origin, target, True)
+    started = time.time()
+    spark.sql(optimize.format(t=f"delta.`{target}`")).collect()
+    return round(time.time() - started, 1)
+
+
 def ensure_model(client, name, definition, workspace):
-    """Creates the model, unless there is already one with this name."""
+    """Creates the model, or points the one with this name at the new definition."""
     url = f"/v1/workspaces/{workspace}/semanticModels"
 
     def found():
         return next((m["id"] for m in client.get(url).json()["value"] if m["displayName"] == name), None)
-    if found():
-        return found()
-    r = client.post(url, json={"displayName": name, "definition": definition})
+    model = found()
+    if model:
+        r = client.post(f"{url}/{model}/updateDefinition", json={"definition": definition})
+    else:
+        r = client.post(url, json={"displayName": name, "definition": definition})
     if r.status_code >= 300:
         raise RuntimeError(f"{name}: HTTP {r.status_code} {r.text[:400]}")
     for _ in range(40):
-        if found():
+        # Both calls can answer "accepted" and carry on in the background
+        done = r.status_code != 202 or client.get(r.headers["Location"]).json().get("status") == "Succeeded"
+        if done and found():
             return found()
         time.sleep(3)
     raise TimeoutError(name)
@@ -57,11 +77,12 @@ def ensure_model(client, name, definition, workspace):
 def refresh(fabric, model, workspace, kind):
     request = fabric.refresh_dataset(model, workspace=workspace, refresh_type=kind)
     for _ in range(120):
-        state = fabric.get_refresh_execution_details(model, request, workspace=workspace).status
+        details = fabric.get_refresh_execution_details(model, request, workspace=workspace)
+        state = details.status
         if state == "Completed":
             return
         if state in ("Failed", "Cancelled", "Disabled"):
-            raise RuntimeError(f"{model}: {kind} refresh {state}")
+            raise RuntimeError(f"{model}: {kind} refresh {state}. {details.messages}")
         time.sleep(1)
     raise TimeoutError(model)
 

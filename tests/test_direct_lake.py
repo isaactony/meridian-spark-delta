@@ -47,3 +47,33 @@ def test_each_cold_question_follows_an_emptied_model():
 def test_a_wrong_model_is_caught():
     with pytest.raises(AssertionError):
         dl.bench_models(FakeFabric(wrong="b"), ["a", "b"], "WS", rounds=1)
+
+
+def test_the_copy_is_optimized_and_not_the_original():
+    calls = []
+    fs = SimpleNamespace(exists=lambda p: True, rm=lambda p, r: calls.append(("rm", p)),
+                         cp=lambda a, b, r: calls.append(("cp", a, b)))
+
+    def sql(text):
+        calls.append(("sql", text))
+        return SimpleNamespace(first=lambda: {"location": "abfss://x/Tables/sales/"}, collect=lambda: [])
+    dl.own_copy(SimpleNamespace(sql=sql), fs, "sales", "report", "OPTIMIZE {t}")
+    assert calls[1:] == [("rm", "abfss://x/Tables/report"), ("cp", "abfss://x/Tables/sales", "abfss://x/Tables/report"),
+                         ("sql", "OPTIMIZE delta.`abfss://x/Tables/report`")]
+
+
+@pytest.mark.parametrize("existing", [[], [{"displayName": "m", "id": "1"}]])
+def test_model_is_created_or_updated(existing):
+    posts, models = [], list(existing)
+
+    def get(url):
+        body = {"status": "Succeeded"} if url == "op" else {"value": models}
+        return SimpleNamespace(json=lambda: body)
+
+    def post(url, json):
+        posts.append(url)
+        if not models:
+            models.append({"displayName": "m", "id": "1"})
+        return SimpleNamespace(status_code=202, headers={"Location": "op"}, text="")
+    assert dl.ensure_model(SimpleNamespace(get=get, post=post), "m", {}, "WS") == "1"
+    assert posts[0].endswith("updateDefinition") == bool(existing)
