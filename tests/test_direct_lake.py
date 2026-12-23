@@ -49,17 +49,37 @@ def test_a_wrong_model_is_caught():
         dl.bench_models(FakeFabric(wrong="b"), ["a", "b"], "WS", rounds=1)
 
 
-def test_the_copy_is_optimized_and_not_the_original():
-    calls = []
-    fs = SimpleNamespace(exists=lambda p: True, rm=lambda p, r: calls.append(("rm", p)),
-                         cp=lambda a, b, r: calls.append(("cp", a, b)))
+class FakeSpark:
+    """A table called sales with 10 rows, and a copy of it with as many rows as we say."""
+    def __init__(self, copied):
+        self.calls, self.copied, self.read = [], copied, self
 
-    def sql(text):
-        calls.append(("sql", text))
+    def sql(self, text):
+        self.calls.append(text)
         return SimpleNamespace(first=lambda: {"location": "abfss://x/Tables/sales/"}, collect=lambda: [])
-    dl.own_copy(SimpleNamespace(sql=sql), fs, "sales", "report", "OPTIMIZE {t}")
-    assert calls[1:] == [("rm", "abfss://x/Tables/report"), ("cp", "abfss://x/Tables/sales", "abfss://x/Tables/report"),
-                         ("sql", "OPTIMIZE delta.`abfss://x/Tables/report`")]
+
+    def format(self, _):
+        return self
+
+    def load(self, _):
+        return SimpleNamespace(count=lambda: self.copied)
+
+    def table(self, _):
+        return SimpleNamespace(count=lambda: 10)
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_the_copy_is_optimized_and_not_the_original(exists):
+    copies, spark = [], FakeSpark(10)
+    fs = SimpleNamespace(exists=lambda p: exists, cp=lambda a, b, r: copies.append((a, b)))
+    dl.own_copy(spark, fs, "sales", "report", "OPTIMIZE {t}")
+    assert copies == ([] if exists else [("abfss://x/Tables/sales", "abfss://x/Tables/report")])
+    assert spark.calls[-1] == "OPTIMIZE delta.`abfss://x/Tables/report`"
+
+
+def test_half_a_copy_is_caught():
+    with pytest.raises(RuntimeError):
+        dl.own_copy(FakeSpark(7), SimpleNamespace(exists=lambda p: True), "sales", "report", "OPTIMIZE {t}")
 
 
 @pytest.mark.parametrize("existing", [[], [{"displayName": "m", "id": "1"}]])

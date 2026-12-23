@@ -44,9 +44,10 @@ def own_copy(spark, fs, source, table, optimize):
     """
     origin = spark.sql(f"DESCRIBE DETAIL {source}").first()["location"].rstrip("/")
     target = f"{origin.rsplit('/', 1)[0]}/{table}"
-    if fs.exists(target):
-        fs.rm(target, True)
-    fs.cp(origin, target, True)
+    if not fs.exists(target):      # a rerun keeps the copy, which takes minutes to make
+        fs.cp(origin, target, True)
+    if spark.read.format("delta").load(target).count() != spark.table(source).count():
+        raise RuntimeError(f"{table} is not a complete copy. Drop it and run this again.")
     started = time.time()
     spark.sql(optimize.format(t=f"delta.`{target}`")).collect()
     return round(time.time() - started, 1)
